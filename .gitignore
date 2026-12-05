@@ -1,0 +1,15 @@
+# Environment files (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+build/
+.vercel/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
