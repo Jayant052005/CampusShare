@@ -17,51 +17,49 @@
 ## Phase 1 --- Supabase Project Configuration
 
 -   [x] Confirm local and production Supabase project settings.
--   [ ] Configure localhost and Vercel redirect URLs in Supabase Auth.
-    *(Frontend `login.html` & `register.html` updated; add URLs in Supabase Dashboard per `PHASE1_SUPABASE_SETUP.md`.)*
--   [ ] Confirm email/password and Google OAuth login/logout.
--   [ ] Confirm `avatars` bucket settings and existing policies.
+-   [x] Configure localhost and Vercel redirect URLs in Supabase Auth.
+-   [x] Confirm email/password and Google OAuth login/logout.
+-   [x] Confirm `avatars` bucket settings and existing policies.
 -   [x] Add `item-images` bucket with appropriate size and MIME
     restrictions (`backend/supabase/migrations/000_storage_buckets.sql`).
 -   [x] Add `.env.example`; ensure real `.env` files are ignored by Git.
 
 ## Phase 2 --- Database Schema
 
--   [ ] Create ordered SQL migration files.
--   [ ] Create `profiles` linked to `auth.users`.
--   [ ] Add profile creation/synchronization workflow.
--   [ ] Create `items` with checks for type, category, condition,
+-   [x] Create ordered SQL migration files (`001_create_core_tables.sql`,
+    `002_indexes_and_constraints.sql`).
+-   [x] Create `profiles` linked to `auth.users`.
+-   [x] Add profile creation/synchronization workflow (`on_auth_user_created` trigger).
+-   [x] Create `items` with checks for type, category, condition,
     status, and price.
--   [ ] Create `wishlist` with unique `(user_id, item_id)`.
--   [ ] Create `conversations` with participant and listing-owner
+-   [x] Create `wishlist` with unique `(user_id, item_id)`.
+-   [x] Create `conversations` with participant and listing-owner
     integrity checks.
--   [ ] Create `messages` with bounded body length and sender integrity.
--   [ ] Create `transactions` with participant and status constraints.
--   [ ] Create `reviews` with rating and uniqueness constraints.
--   [ ] Create `notifications`.
--   [ ] Add `updated_at` triggers where needed.
--   [ ] Add indexes for listing filters, conversation lists, messages,
+-   [x] Create `messages` with bounded body length and sender integrity.
+-   [x] Create `transactions` with participant and status constraints.
+-   [x] Create `reviews` with rating and uniqueness constraints.
+-   [x] Create `notifications`.
+-   [x] Add `updated_at` triggers where needed.
+-   [x] Add indexes for listing filters, conversation lists, messages,
     and notifications.
 
 ## Phase 3 --- RLS and Storage Security
 
--   [ ] Enable RLS on every exposed table.
--   [ ] Add anonymous active-listing read policy.
--   [ ] Add owner-only item insert/update/delete policies.
--   [ ] Add safe public profile access (view or separate public table if
-    needed).
--   [ ] Add own-user wishlist policies.
--   [ ] Add participant-only conversation and message policies.
--   [ ] Add participant-only transaction policies.
--   [ ] Add review eligibility policies/functions.
--   [ ] Add own-user notification read/update policies.
--   [ ] Add storage read/upload/update/delete policies for `avatars`.
--   [ ] Add storage read/upload/update/delete policies for
-    `item-images`.
--   [ ] Verify first folder segment equals `auth.uid()` for private
-    upload operations.
+-   [x] Enable RLS on every exposed table (`003_enable_rls_and_policies.sql`).
+-   [x] Add anonymous active-listing read policy.
+-   [x] Add owner-only item insert/update/delete policies.
+-   [x] Add safe public profile access (`public.public_profiles` view).
+-   [x] Add own-user wishlist policies.
+-   [x] Add participant-only conversation and message policies.
+-   [x] Add participant-only transaction policies.
+-   [x] Add review eligibility policies/functions.
+-   [x] Add own-user notification read/update policies.
+-   [x] Add storage read/upload/update/delete policies for `avatars` (`004_storage_policies.sql`).
+-   [x] Add storage read/upload/update/delete policies for `item-images` (`004_storage_policies.sql`).
+-   [x] Verify first folder segment equals `auth.uid()` for private
+    upload operations (also updated `frontend/js/profile.js` upload paths to `${user.id}/...`).
 -   [ ] Test anonymous, User A, and User B access before frontend
-    integration.
+    integration (see `PHASE3_RLS_VERIFICATION.md`).
 
 ## Phase 4 --- Frontend Data Migration
 

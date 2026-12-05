@@ -184,7 +184,7 @@ function initProfilePage() {
         if (window.supabaseClient) {
           try {
             const ext = file.name.split('.').pop() || 'png';
-            const filePath = `avatar_${user.id}_${Date.now()}.${ext}`;
+            const filePath = `${user.id}/avatar_${Date.now()}.${ext}`;
             const { data: uploadData, error: uploadErr } = await window.supabaseClient.storage
               .from('avatars')
               .upload(filePath, file, { upsert: true });
@@ -605,7 +605,7 @@ function initSettingsPage() {
         if (window.supabaseClient) {
           try {
             const ext = file.name.split('.').pop() || 'png';
-            const filePath = `avatar_${user.id}_${Date.now()}.${ext}`;
+            const filePath = `${user.id}/avatar_${Date.now()}.${ext}`;
             const { data: uploadData, error: uploadErr } = await window.supabaseClient.storage
               .from('avatars')
               .upload(filePath, file, { upsert: true });
