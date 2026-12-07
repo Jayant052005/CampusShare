@@ -40,6 +40,19 @@ function validateCreateItem(body) {
     throw new ApiError(400, "VALIDATION_ERROR", "Donate listings must have price_paise = 0.");
   }
 
+  const origPaise = body.original_price_paise !== undefined && body.original_price_paise !== null
+    ? Number(body.original_price_paise)
+    : null;
+  if (origPaise !== null && (!Number.isInteger(origPaise) || origPaise < 0)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "original_price_paise must be a non-negative integer.");
+  }
+  const depositPaise = body.deposit_paise !== undefined && body.deposit_paise !== null
+    ? Number(body.deposit_paise)
+    : null;
+  if (depositPaise !== null && (!Number.isInteger(depositPaise) || depositPaise < 0)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "deposit_paise must be a non-negative integer.");
+  }
+
   return {
     title,
     description: String(body.description || "").trim().slice(0, 4000),
@@ -47,6 +60,11 @@ function validateCreateItem(body) {
     type,
     condition: body.condition,
     price_paise: pricePaise,
+    original_price_paise: origPaise,
+    negotiable: Boolean(body.negotiable),
+    lend_duration: type === "lend" && body.lend_duration ? String(body.lend_duration).trim().slice(0, 60) : null,
+    deposit_paise: type === "lend" ? depositPaise : null,
+    exchange_for: type === "exchange" && body.exchange_for ? String(body.exchange_for).trim().slice(0, 300) : null,
     pickup_location: String(body.pickup_location || "Campus Center").trim().slice(0, 200),
     images: Array.isArray(body.images) ? body.images.map(String) : []
   };
@@ -60,7 +78,13 @@ export function createItemsRouter({ requireAuth, getAnonClient }) {
       const sb = getAnonClient();
       let query = sb
         .from("items")
-        .select("id, seller_id, title, description, category, type, condition, price_paise, pickup_location, images, status, created_at")
+        .select(`
+          id, seller_id, title, description, category, type, condition,
+          price_paise, original_price_paise, negotiable, lend_duration,
+          deposit_paise, exchange_for, pickup_location, images, status,
+          views_count, created_at, updated_at,
+          seller:public_profiles!seller_id (id, name, university, avatar_url, verified)
+        `)
         .eq("status", "active")
         .order("created_at", { ascending: false });
 

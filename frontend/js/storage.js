@@ -12,6 +12,43 @@ const STORAGE_KEYS = {
 };
 
 const ITEM_IMAGES_BUCKET = "item-images";
+const BACKEND_API_URL = (typeof window !== "undefined" && window.CAMPUSSHARE_API_URL)
+  ? window.CAMPUSSHARE_API_URL
+  : "https://campusshare-i63w.onrender.com/api/v1";
+
+async function apiRequest(path, options = {}) {
+  const sb = await getSupabaseClient();
+  const { data: sessionData } = await sb.auth.getSession();
+  const accessToken = sessionData?.session?.access_token || null;
+
+  const headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {})
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  const res = await fetch(`${BACKEND_API_URL}${path}`, {
+    ...options,
+    headers
+  });
+
+  const json = await res.json().catch(() => null);
+  if (!res.ok || json?.error) {
+    const msg = json?.error?.message || `Backend request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return json?.data;
+}
+
+async function checkBackendHealth() {
+  try {
+    return await apiRequest("/health", { method: "GET" });
+  } catch (e) {
+    return null;
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 0. CORE HELPERS & SECURITY UTILITIES
@@ -292,7 +329,6 @@ async function saveItem(itemData) {
   const imagePaths = await uploadItemImages(sb, authUser.id, rawPhotos, itemData.photoFilesMap);
 
   const payload = {
-    seller_id: authUser.id,
     title: String(itemData.title || "").trim(),
     description: String(itemData.description || "").trim(),
     category: itemData.category || "Other",
@@ -305,28 +341,25 @@ async function saveItem(itemData) {
     deposit_paise: type === "lend" && depositRupees > 0 ? Math.round(depositRupees * 100) : null,
     exchange_for: type === "exchange" ? (String(itemData.exchangeFor || "").trim() || null) : null,
     pickup_location: String(itemData.location || "Campus Center").trim(),
-    images: imagePaths,
-    status: "active"
+    images: imagePaths
   };
 
-  const { data, error } = await sb
-    .from("items")
-    .insert(payload)
-    .select(`
-      id, seller_id, title, description, category, type, condition,
-      price_paise, original_price_paise, negotiable, lend_duration,
-      deposit_paise, exchange_for, pickup_location, images, status,
-      views_count, created_at, updated_at,
-      seller:public_profiles!seller_id (id, name, university, avatar_url, verified)
-    `)
-    .single();
-
-  if (error) {
-    throw new Error(`Failed to publish listing: ${error.message}`);
-  }
+  const data = await apiRequest("/items", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
 
   document.dispatchEvent(new CustomEvent("notificationsUpdated"));
-  return mapDbItemToUi(sb, data);
+  return mapDbItemToUi(sb, {
+    ...data,
+    seller: {
+      id: authUser.id,
+      name: authUser.user_metadata?.full_name || authUser.user_metadata?.name || authUser.email?.split("@")[0] || "Student",
+      university: authUser.user_metadata?.university || "Campus Community",
+      avatar_url: authUser.user_metadata?.avatar_url || "",
+      verified: false
+    }
+  });
 }
 
 async function updateItem(id, updates) {
@@ -338,54 +371,32 @@ async function updateItem(id, updates) {
   if (updates.title !== undefined) dbUpdates.title = String(updates.title).trim();
   if (updates.description !== undefined) dbUpdates.description = String(updates.description).trim();
   if (updates.status !== undefined) dbUpdates.status = updates.status;
-  if (updates.price !== undefined) dbUpdates.price_paise = Math.round(Number(updates.price) * 100);
-  if (updates.location !== undefined) dbUpdates.pickup_location = String(updates.location).trim();
 
-  const { data, error } = await sb
-    .from("items")
-    .update(dbUpdates)
-    .eq("id", id)
-    .eq("seller_id", authUser.id)
-    .select("*")
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`Failed to update listing: ${error.message}`);
-  }
+  const data = await apiRequest(`/items/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(dbUpdates)
+  });
   return data ? mapDbItemToUi(sb, data) : null;
 }
 
 async function updateItemStatus(id, newStatus) {
-  const sb = await getSupabaseClient();
   const authUser = await getAuthenticatedAuthUser();
   if (!authUser) throw new Error("Please sign in to update listing status.");
 
-  const { error } = await sb
-    .from("items")
-    .update({ status: newStatus })
-    .eq("id", id)
-    .eq("seller_id", authUser.id);
-
-  if (error) {
-    throw new Error(`Failed to update status: ${error.message}`);
-  }
+  await apiRequest(`/items/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: newStatus })
+  });
   return true;
 }
 
 async function deleteItem(id) {
-  const sb = await getSupabaseClient();
   const authUser = await getAuthenticatedAuthUser();
   if (!authUser) throw new Error("Please sign in to delete listings.");
 
-  const { error } = await sb
-    .from("items")
-    .delete()
-    .eq("id", id)
-    .eq("seller_id", authUser.id);
-
-  if (error) {
-    throw new Error(`Failed to delete listing: ${error.message}`);
-  }
+  await apiRequest(`/items/${encodeURIComponent(id)}`, {
+    method: "DELETE"
+  });
   return true;
 }
 
@@ -879,13 +890,9 @@ async function createTransaction({ itemId, type, amountRupees = 0 }) {
 }
 
 async function completeTransaction(transactionId) {
-  const sb = await getSupabaseClient();
-  const { data, error } = await sb.rpc("complete_transaction", {
-    p_transaction_id: transactionId
+  const data = await apiRequest(`/transactions/${encodeURIComponent(transactionId)}/complete`, {
+    method: "POST"
   });
-  if (error) {
-    throw new Error(`Failed to complete transaction: ${error.message}`);
-  }
   document.dispatchEvent(new CustomEvent("notificationsUpdated"));
   return data;
 }
@@ -945,6 +952,8 @@ function getUserInitials(name) {
 
 // Global exports on window object for cross-script compatibility
 if (typeof window !== "undefined") {
+  window.CAMPUSSHARE_API_URL = BACKEND_API_URL;
+  window.checkBackendHealth = checkBackendHealth;
   window.STORAGE_KEYS = STORAGE_KEYS;
   window.escapeHtml = escapeHtml;
   window.formatINR = formatINR;
