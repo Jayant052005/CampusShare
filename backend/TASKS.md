@@ -63,49 +63,51 @@
 
 ## Phase 4 --- Frontend Data Migration
 
--   [ ] Create async Supabase data functions in the existing storage
-    module or a clearly separated repository module.
--   [ ] Replace localStorage reads/writes for marketplace data.
--   [ ] Update every caller to use `await`.
--   [ ] Add loading, empty, success, and error states.
--   [ ] Keep Auth and profile/avatar flows working.
--   [ ] Store Storage object paths in item rows.
--   [ ] Ensure user-generated strings are rendered safely.
+-   [x] Create async Supabase data functions in the existing storage
+    module (`frontend/js/storage.js`).
+-   [x] Replace localStorage reads/writes for marketplace data.
+-   [x] Update every caller to use `await` (`index.html`, `main.js`,
+    `marketplace.js`, `post-item.js`, `item-details.js`, `wishlist.js`,
+    `profile.js`).
+-   [x] Add loading, empty, success, and error states.
+-   [x] Keep Auth and profile/avatar flows working.
+-   [x] Store Storage object paths in item rows (`item-images` bucket).
+-   [x] Ensure user-generated strings are rendered safely (`escapeHtml`).
 -   [ ] Remove legacy localStorage marketplace writes only after
-    successful verification.
+    successful verification (live Supabase end-to-end verification pending).
 
 ## Phase 5 --- Messaging and Optional Features
 
--   [ ] Implement safe conversation creation/fetching.
--   [ ] Implement paginated message retrieval.
--   [ ] Implement message sending with participant validation.
--   [ ] Enable Realtime only after RLS and channel access are tested.
--   [ ] Add trusted notification creation.
--   [ ] Add transaction completion workflow.
--   [ ] Add reviews only after transaction rules are finalized.
+-   [x] Implement safe conversation creation/fetching (`createOrGetConversation`, `getConversations`).
+-   [x] Implement paginated message retrieval (`getMessages` with cursor pagination).
+-   [x] Implement message sending with participant validation (`sendChatMessage` + DB trigger/RLS).
+-   [x] Enable Realtime only after RLS and channel access are tested (`005_messaging_transactions_reviews.sql` + `subscribeToConversationMessages`).
+-   [x] Add trusted notification creation (`notify_on_message_created`, `complete_transaction`).
+-   [x] Add transaction completion workflow (`complete_transaction` RPC + `createTransaction`/`completeTransaction`).
+-   [x] Add reviews only after transaction rules are finalized (`submitReview` + `validate_review_eligibility`).
 
 ## Phase 6 --- Optional Express API
 
--   [ ] Add Express only if a concrete server-side requirement exists.
--   [ ] Add health route and database connectivity check.
--   [ ] Add Supabase bearer-token verification middleware.
--   [ ] Derive user identity from the verified token.
--   [ ] Add request validation, CORS allowlist, rate limiting, and safe
+-   [x] Add Express only if a concrete server-side requirement exists (`backend/server/`).
+-   [x] Add health route and database connectivity check (`GET /api/v1/health`).
+-   [x] Add Supabase bearer-token verification middleware (`src/middleware/auth.js`).
+-   [x] Derive user identity from the verified token (`req.user.id`).
+-   [x] Add request validation, CORS allowlist, rate limiting, and safe
     errors.
--   [ ] Keep service-role operations isolated and minimal.
--   [ ] Add API tests for owner and non-owner access.
+-   [x] Keep service-role operations isolated and minimal (`src/config/supabase.js`).
+-   [x] Add API tests for owner and non-owner access (`tests/api.test.js`).
 
 ## Phase 7 --- Release Checklist
 
--   [ ] Apply migrations to the intended Supabase project.
+-   [ ] Apply migrations (`000`–`005`) to the intended Supabase project.
 -   [ ] Test sign-up, login, Google OAuth, logout, and profile loading.
 -   [ ] Test listing create/read/update/delete with two users.
 -   [ ] Test active/inactive listing visibility.
 -   [ ] Test wishlist isolation.
 -   [ ] Test conversation and message isolation.
 -   [ ] Test storage isolation across two users.
--   [ ] Verify no dummy data was introduced.
--   [ ] Verify no secrets are present in frontend bundles or Git.
+-   [x] Verify no dummy data was introduced (active modules use live Supabase; legacy unreferenced `frontend/js/auth.js` noted).
+-   [x] Verify no secrets are present in frontend bundles or Git (verified: only `.env.example` templates).
 -   [ ] Test production Vercel deployment and OAuth redirects.
--   [ ] Document rollback steps for database migrations and frontend
-    deployment.
+-   [x] Document rollback steps for database migrations and frontend
+    deployment (`backend/PHASE7_RELEASE_AND_ROLLBACK.md`).

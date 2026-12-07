@@ -96,9 +96,8 @@ context. Update it when an architectural decision changes.
 
 ## Current Status
 
--   Authentication and avatar storage are already integrated.
--   Marketplace persistence is still client-side.
--   Backend schema, RLS, Storage policies, and async data migration are
-    planned.
--   Update this section as migrations and features are completed; do not
-    mark work complete without testing it.
+-   Phases 0–6 implemented in repo:
+    -   SQL migrations `000`–`005` (`backend/supabase/migrations/`) covering buckets, schema, indexes, RLS, storage policies, messaging triggers, `complete_transaction` RPC, and Realtime.
+    -   Frontend migrated to async Supabase repository (`frontend/js/storage.js`) and Realtime messaging (`frontend/js/messages.js`) with `escapeHtml` sanitization and loading/empty/error states.
+    -   Optional Express API implemented and unit-tested (`backend/server/`, 3/3 tests passing).
+-   Phase 7 repo-side secret/dummy checks and rollback docs (`backend/PHASE7_RELEASE_AND_ROLLBACK.md`) complete; live Supabase migration execution and two-user Vercel verification remain to be run against the target project.

@@ -374,14 +374,27 @@
 
   <!-- Homepage Featured Listings Rendering logic -->
   <script>
-    document.addEventListener("DOMContentLoaded", function () {
+    document.addEventListener("DOMContentLoaded", async function () {
       const grid = document.getElementById("hp-featured-grid");
-      if (grid) {
-        const allItems = (typeof getItems === "function") ? getItems() : [];
+      if (!grid) return;
+
+      grid.innerHTML = `
+        <div class="hp-empty-listings">
+          <div class="hp-empty-icon">⏳</div>
+          <h3 class="hp-empty-title">Loading campus listings...</h3>
+          <p class="hp-empty-subtitle">Fetching active items from CampusShare.</p>
+        </div>
+      `;
+
+      try {
+        const [allItems, wishlist] = await Promise.all([
+          typeof getItems === "function" ? getItems() : Promise.resolve([]),
+          typeof getWishlist === "function" ? getWishlist().catch(() => []) : Promise.resolve([])
+        ]);
         const displayItems = allItems.slice(0, 6);
         if (typeof renderListingCard === "function" && displayItems.length > 0) {
-          grid.innerHTML = displayItems.map(function(item) {
-            return renderListingCard(item);
+          grid.innerHTML = displayItems.map(function (item) {
+            return renderListingCard(item, wishlist);
           }).join("");
         } else {
           grid.innerHTML = `
@@ -393,6 +406,17 @@
             </div>
           `;
         }
+      } catch (err) {
+        console.error("Failed to load featured listings:", err);
+        const safeErr = typeof escapeHtml === "function" ? escapeHtml(err.message) : "Unable to load listings.";
+        grid.innerHTML = `
+          <div class="hp-empty-listings">
+            <div class="hp-empty-icon">⚠️</div>
+            <h3 class="hp-empty-title">Could not load listings</h3>
+            <p class="hp-empty-subtitle">${safeErr}</p>
+            <button type="button" class="hp-btn-explore" onclick="window.location.reload()">Retry</button>
+          </div>
+        `;
       }
     });
   </script>

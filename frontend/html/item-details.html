@@ -117,6 +117,14 @@
   <footer id="footer" class="site-footer"></footer>
 
   <!-- Core Scripts -->
+  <script type="importmap">
+    {
+      "imports": {
+        "@supabase/supabase-js": "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm"
+      }
+    }
+  </script>
+  <script type="module" src="../src/supabaseClient.js"></script>
   <script src="../js/data.js"></script>
   <script src="../js/storage.js"></script>
   <script src="../js/main.js"></script>

@@ -82,8 +82,42 @@ function initExploreMarketplace() {
   }
 
   // 2. Main Filter & Render Engine
-  function renderMarketplace() {
-    let items = getItems();
+  async function renderMarketplace() {
+    if (grid) {
+      grid.innerHTML = `
+        <div class="mp-empty-state">
+          <div style="font-size: 3rem; margin-bottom: 12px;">⏳</div>
+          <h3 class="mp-empty-title">Loading campus marketplace...</h3>
+          <p class="mp-empty-desc">Fetching active listings from Supabase.</p>
+        </div>
+      `;
+    }
+
+    let items = [];
+    let wishlist = [];
+    try {
+      [items, wishlist] = await Promise.all([
+        getItems(),
+        typeof getWishlist === "function" ? getWishlist().catch(() => []) : Promise.resolve([])
+      ]);
+    } catch (err) {
+      console.error("Explore load error:", err);
+      const esc = typeof escapeHtml === "function" ? escapeHtml : (v => String(v || ""));
+      if (countDisplay) countDisplay.textContent = "Error loading items";
+      if (grid) {
+        grid.innerHTML = `
+          <div class="mp-empty-state">
+            <div style="font-size: 3rem; margin-bottom: 12px;">⚠️</div>
+            <h3 class="mp-empty-title">Unable to load marketplace</h3>
+            <p class="mp-empty-desc">${esc(err.message)}</p>
+            <button type="button" class="btn btn-primary" onclick="window.location.reload()">Retry</button>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    updateCategoryCounts(items);
 
     // Search Filter
     if (state.search) {
@@ -172,13 +206,12 @@ function initExploreMarketplace() {
         </div>
       `;
     } else {
-      grid.innerHTML = items.map(item => renderListingCard(item)).join("");
+      grid.innerHTML = items.map(item => renderListingCard(item, wishlist)).join("");
     }
   }
 
   // 3. Dynamic Category Counts Calculator
-  function updateCategoryCounts() {
-    const allItems = getItems();
+  function updateCategoryCounts(allItems = []) {
     const countCatAll = document.getElementById("count-cat-all");
     if (countCatAll) countCatAll.textContent = allItems.length;
 
@@ -480,9 +513,14 @@ function initExploreMarketplace() {
   }
 
   // Wishlist Sync Listener (if an item is wishlisted from this page or elsewhere)
-  document.addEventListener("wishlistUpdated", function() {
+  document.addEventListener("wishlistUpdated", async function() {
     // Re-sync favorite buttons
-    const wishlist = getWishlist();
+    let wishlist = [];
+    try {
+      wishlist = await getWishlist();
+    } catch (e) {
+      wishlist = [];
+    }
     document.querySelectorAll(".hp-listing-fav-btn").forEach(btn => {
       const id = btn.getAttribute("data-id");
       const isSaved = wishlist.includes(String(id));

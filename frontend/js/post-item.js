@@ -302,7 +302,10 @@ function initStep4PhotoUpload() {
 
         const reader = new FileReader();
         reader.onload = function(evt) {
-          formData.photos.push(evt.target.result);
+          const dataUrl = evt.target.result;
+          if (!formData.photoFilesMap) formData.photoFilesMap = new Map();
+          formData.photoFilesMap.set(dataUrl, file);
+          formData.photos.push(dataUrl);
           renderPhotoPreviews();
         };
         reader.readAsDataURL(file);
@@ -332,7 +335,10 @@ function initStep4PhotoUpload() {
         if (file.type.startsWith("image/")) {
           const reader = new FileReader();
           reader.onload = function(evt) {
-            formData.photos.push(evt.target.result);
+            const dataUrl = evt.target.result;
+            if (!formData.photoFilesMap) formData.photoFilesMap = new Map();
+            formData.photoFilesMap.set(dataUrl, file);
+            formData.photos.push(dataUrl);
             renderPhotoPreviews();
           };
           reader.readAsDataURL(file);
@@ -416,7 +422,7 @@ function hydrateStep5Review() {
 }
 
 // ─── FINAL PUBLISH LISTING ──────────────────────────────────────────────────
-window.publishListing = function() {
+window.publishListing = async function() {
   const publishBtn = document.getElementById("pi-publish-btn");
   if (publishBtn) {
     publishBtn.disabled = true;
@@ -436,29 +442,37 @@ window.publishListing = function() {
     priceDisplay = "Exchange";
   }
 
-  // Create new item in localStorage
-  const createdItem = saveItem({
-    title: formData.title,
-    category: formData.category,
-    condition: formData.condition,
-    description: formData.description,
-    type: formData.type,
-    price: formData.price,
-    priceDisplay: priceDisplay,
-    originalPrice: formData.originalPrice,
-    negotiable: formData.negotiable,
-    lendDuration: formData.lendDuration,
-    deposit: formData.deposit,
-    exchangeFor: formData.exchangeFor,
-    location: formData.location,
-    image: primaryPhoto,
-    images: allPhotos
-  });
+  try {
+    const createdItem = await saveItem({
+      title: formData.title,
+      category: formData.category,
+      condition: formData.condition,
+      description: formData.description,
+      type: formData.type,
+      price: formData.price,
+      priceDisplay: priceDisplay,
+      originalPrice: formData.originalPrice,
+      negotiable: formData.negotiable,
+      lendDuration: formData.lendDuration,
+      deposit: formData.deposit,
+      exchangeFor: formData.exchangeFor,
+      location: formData.location,
+      image: primaryPhoto,
+      images: allPhotos,
+      photoFilesMap: formData.photoFilesMap
+    });
 
-  showToast("Listing published successfully! Redirecting...", "success");
+    showToast("Listing published successfully! Redirecting...", "success");
 
-  // Redirect to newly created item details page after brief celebration delay
-  setTimeout(() => {
-    window.location.href = getAppUrl(`item-details.html?id=${encodeURIComponent(createdItem.id)}`);
-  }, 1200);
+    setTimeout(() => {
+      window.location.href = getAppUrl(`item-details.html?id=${encodeURIComponent(createdItem.id)}`);
+    }, 1000);
+  } catch (err) {
+    console.error("Publish listing error:", err);
+    if (publishBtn) {
+      publishBtn.disabled = false;
+      publishBtn.textContent = "Publish Listing";
+    }
+    showToast(err.message || "Failed to publish listing. Please try again.", "error");
+  }
 };
