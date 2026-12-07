@@ -25,7 +25,7 @@ document.addEventListener("DOMContentLoaded", function() {
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. PROFILE PAGE
 // ─────────────────────────────────────────────────────────────────────────────
-function initProfilePage() {
+async function initProfilePage() {
   const headerContent = document.getElementById("profile-header-content");
   const tabContent = document.getElementById("profile-tab-content");
   const tabsNav = document.getElementById("profile-tabs-nav");
@@ -55,16 +55,26 @@ function initProfilePage() {
   }
 
   // Calculate real user stats
-  const allItems = typeof getItems === "function" ? getItems() : [];
-  const userItems = allItems.filter(item => item.sellerId === user.id || item.sellerName === user.name);
+  let allItems = [];
+  let wishlist = [];
+  let transactions = [];
+  let reviews = [];
+  try {
+    [allItems, wishlist, transactions, reviews] = await Promise.all([
+      typeof getItems === "function" ? getItems({ includeOwnInactive: true, sellerId: user.id }) : Promise.resolve([]),
+      typeof getWishlist === "function" ? getWishlist().catch(() => []) : Promise.resolve([]),
+      typeof getTransactions === "function" ? getTransactions().catch(() => []) : Promise.resolve([]),
+      typeof getReviews === "function" ? getReviews(user.id).catch(() => []) : Promise.resolve([])
+    ]);
+  } catch (err) {
+    console.warn("Profile stats load warning:", err);
+  }
+  const userItems = allItems.filter(item => String(item.sellerId) === String(user.id));
   const soldItems = userItems.filter(i => (i.status || "").toLowerCase() === "sold");
   const donatedItems = userItems.filter(i => (i.type || "").toLowerCase() === "donate" || (i.status || "").toLowerCase() === "donated");
   const lentItems = userItems.filter(i => (i.type || "").toLowerCase() === "lend" || (i.status || "").toLowerCase() === "lent");
 
-  const wishlist = typeof getWishlist === "function" ? getWishlist() : [];
   const savedItems = allItems.filter(i => wishlist.includes(String(i.id)));
-  const transactions = typeof getTransactions === "function" ? getTransactions() : [];
-  const reviews = typeof getReviews === "function" ? getReviews() : [];
 
   // Update tab counters
   const countListingsEl = document.getElementById("profile-tab-listings-count");
@@ -184,7 +194,7 @@ function initProfilePage() {
         if (window.supabaseClient) {
           try {
             const ext = file.name.split('.').pop() || 'png';
-            const filePath = `avatar_${user.id}_${Date.now()}.${ext}`;
+            const filePath = `${user.id}/avatar_${Date.now()}.${ext}`;
             const { data: uploadData, error: uploadErr } = await window.supabaseClient.storage
               .from('avatars')
               .upload(filePath, file, { upsert: true });
@@ -351,9 +361,16 @@ function initMyListingsPage() {
 
   let activeStatusFilter = "active";
 
-  function renderListingsDashboard() {
-    const allItems = typeof getItems === "function" ? getItems() : [];
-    const userItems = allItems.filter(item => item.sellerId === user.id || item.sellerName === user.name);
+  async function renderListingsDashboard() {
+    let userItems = [];
+    try {
+      const allItems = typeof getItems === "function"
+        ? await getItems({ includeOwnInactive: true, sellerId: user.id })
+        : [];
+      userItems = allItems.filter(item => String(item.sellerId) === String(user.id));
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Failed to load listings", "error");
+    }
 
     // Tab counts
     const activeItems = userItems.filter(i => (i.status || "active").toLowerCase() === "active");
@@ -482,34 +499,51 @@ function initMyListingsPage() {
   }
 
   // Action Handlers using showConfirmModal
-  window.handleMarkSold = function(itemId) {
+  window.handleMarkSold = async function(itemId) {
+    const doMarkSold = async () => {
+      try {
+        await updateItemStatus(itemId, "sold");
+        if (typeof showToast === "function") showToast("Item successfully marked as SOLD!", "success");
+        await renderListingsDashboard();
+      } catch (err) {
+        if (typeof showToast === "function") showToast(err.message || "Failed to update listing", "error");
+      }
+    };
     if (typeof showConfirmModal === "function") {
       showConfirmModal({
         title: "Mark Item as Sold",
         message: "Are you sure you want to mark this campus item as SOLD? It will move to your Sold records.",
         confirmText: "Mark as Sold",
         confirmClass: "btn-primary",
-        onConfirm: () => {
-          updateItemStatus(itemId, "sold");
-          if (typeof showToast === "function") showToast("Item successfully marked as SOLD!", "success");
-          renderListingsDashboard();
-        }
+        onConfirm: doMarkSold
       });
     } else {
-      updateItemStatus(itemId, "sold");
-      renderListingsDashboard();
+      await doMarkSold();
     }
   };
 
-  window.handleReactivate = function(itemId) {
-    updateItemStatus(itemId, "active");
-    if (typeof showToast === "function") showToast("Item restored to active marketplace!", "success");
-    renderListingsDashboard();
+  window.handleReactivate = async function(itemId) {
+    try {
+      await updateItemStatus(itemId, "active");
+      if (typeof showToast === "function") showToast("Item restored to active marketplace!", "success");
+      await renderListingsDashboard();
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Failed to restore listing", "error");
+    }
   };
 
-  window.handleTogglePause = function(itemId, currentlyPaused) {
+  window.handleTogglePause = async function(itemId, currentlyPaused) {
     const nextStatus = currentlyPaused ? "active" : "paused";
     const msg = currentlyPaused ? "Resume this listing for student buyers?" : "Pause this listing? It will temporarily be hidden from search results.";
+    const doToggle = async () => {
+      try {
+        await updateItemStatus(itemId, nextStatus);
+        if (typeof showToast === "function") showToast(currentlyPaused ? "Listing resumed as ACTIVE" : "Listing PAUSED", "info");
+        await renderListingsDashboard();
+      } catch (err) {
+        if (typeof showToast === "function") showToast(err.message || "Failed to update listing status", "error");
+      }
+    };
 
     if (typeof showConfirmModal === "function") {
       showConfirmModal({
@@ -517,34 +551,33 @@ function initMyListingsPage() {
         message: msg,
         confirmText: currentlyPaused ? "Resume" : "Pause",
         confirmClass: currentlyPaused ? "btn-primary" : "btn-warning",
-        onConfirm: () => {
-          updateItemStatus(itemId, nextStatus);
-          if (typeof showToast === "function") showToast(currentlyPaused ? "Listing resumed as ACTIVE" : "Listing PAUSED", "info");
-          renderListingsDashboard();
-        }
+        onConfirm: doToggle
       });
     } else {
-      updateItemStatus(itemId, nextStatus);
-      renderListingsDashboard();
+      await doToggle();
     }
   };
 
-  window.handleDeleteListing = function(itemId) {
+  window.handleDeleteListing = async function(itemId) {
+    const doDelete = async () => {
+      try {
+        await deleteItem(itemId);
+        if (typeof showToast === "function") showToast("Listing permanently deleted", "info");
+        await renderListingsDashboard();
+      } catch (err) {
+        if (typeof showToast === "function") showToast(err.message || "Failed to delete listing", "error");
+      }
+    };
     if (typeof showConfirmModal === "function") {
       showConfirmModal({
         title: "Delete Listing",
         message: "Are you sure you want to permanently delete this listing? This action cannot be undone.",
         confirmText: "Delete",
         confirmClass: "btn-danger",
-        onConfirm: () => {
-          deleteItem(itemId);
-          if (typeof showToast === "function") showToast("Listing permanently deleted", "info");
-          renderListingsDashboard();
-        }
+        onConfirm: doDelete
       });
     } else {
-      deleteItem(itemId);
-      renderListingsDashboard();
+      await doDelete();
     }
   };
 
@@ -605,7 +638,7 @@ function initSettingsPage() {
         if (window.supabaseClient) {
           try {
             const ext = file.name.split('.').pop() || 'png';
-            const filePath = `avatar_${user.id}_${Date.now()}.${ext}`;
+            const filePath = `${user.id}/avatar_${Date.now()}.${ext}`;
             const { data: uploadData, error: uploadErr } = await window.supabaseClient.storage
               .from('avatars')
               .upload(filePath, file, { upsert: true });

@@ -72,10 +72,11 @@ function showToast(message, type = "info") {
   if (type === "error") icon = "✕";
   if (type === "warning") icon = "⚠️";
 
+  const safeMessage = typeof escapeHtml === "function" ? escapeHtml(message) : String(message);
   toast.innerHTML = `
     <div style="display: flex; align-items: center; gap: 8px;">
       <span style="font-weight: bold; font-size: 1.1rem;">${icon}</span>
-      <span>${message}</span>
+      <span>${safeMessage}</span>
     </div>
     <button style="background:none; border:none; color:inherit; cursor:pointer; font-size: 1.1rem;" onclick="this.parentElement.remove()">✕</button>
   `;
@@ -148,13 +149,22 @@ const CS_ICONS = {
 };
 
 // Global Navbar Header Render / Bindings
-function initNavbar() {
+async function initNavbar() {
   const headerContainer = document.getElementById("navbar") || document.getElementById("site-header");
   if (!headerContainer) return;
 
   const currentUser = getCurrentUser();
-  const wishlist = getWishlist();
-  const unreadNotifs = typeof getUnreadNotificationCount === "function" ? getUnreadNotificationCount() : 0;
+  let wishlist = [];
+  let unreadNotifs = 0;
+  try {
+    [wishlist, unreadNotifs] = await Promise.all([
+      typeof getWishlist === "function" ? getWishlist() : Promise.resolve([]),
+      typeof getUnreadNotificationCount === "function" ? getUnreadNotificationCount() : Promise.resolve(0)
+    ]);
+  } catch (e) {
+    wishlist = [];
+    unreadNotifs = 0;
+  }
   const conversations = typeof getConversations === "function" ? getConversations() : [];
 
   // Route active detector
@@ -348,12 +358,16 @@ function initNavbar() {
 
   const markReadBtn = document.getElementById("notif-mark-read-btn");
   if (markReadBtn) {
-    markReadBtn.addEventListener("click", function(e) {
+    markReadBtn.addEventListener("click", async function(e) {
       e.stopPropagation();
-      markNotificationsRead();
-      renderNotificationList();
-      updateHeaderNotifications();
-      showToast("All notifications marked as read", "info");
+      try {
+        await markNotificationsRead();
+        await renderNotificationList();
+        await updateHeaderNotifications();
+        showToast("All notifications marked as read", "info");
+      } catch (err) {
+        showToast(err.message || "Failed to update notifications", "error");
+      }
     });
   }
 
@@ -390,41 +404,60 @@ function initNavbar() {
   }
 }
 
-function updateHeaderNotifications() {
+async function updateHeaderNotifications() {
   const badge = document.getElementById("nav-notif-badge");
   if (badge && typeof getUnreadNotificationCount === "function") {
-    const unread = getUnreadNotificationCount();
-    badge.textContent = unread;
-    badge.style.display = unread > 0 ? "inline-flex" : "none";
+    try {
+      const unread = await getUnreadNotificationCount();
+      badge.textContent = unread;
+      badge.style.display = unread > 0 ? "inline-flex" : "none";
+    } catch (e) {
+      badge.style.display = "none";
+    }
   }
 }
 
-function renderNotificationList() {
+async function renderNotificationList() {
   const container = document.getElementById("notif-items-list");
   if (!container || typeof getNotifications !== "function") return;
 
-  const notifs = getNotifications();
-  if (notifs.length === 0) {
-    container.innerHTML = `
-      <div style="padding: 24px; text-align: center; color: var(--secondary-text); font-size: 0.85rem;">
-        No notifications yet.<br>You're all caught up!
-      </div>
-    `;
-    return;
-  }
+  container.innerHTML = `
+    <div style="padding: 20px; text-align: center; color: var(--secondary-text); font-size: 0.85rem;">
+      Loading notifications...
+    </div>
+  `;
 
-  container.innerHTML = notifs.map(n => `
-    <div style="padding: 10px 16px; border-bottom: 1px solid #F1F5F9; background: ${n.unread ? '#F0F7FF' : 'white'}; cursor: pointer; transition: background 0.15s ease;" onclick="window.location.href='${getAppUrl(n.link)}'">
-      <div style="display: flex; gap: 8px; align-items: flex-start;">
-        <span style="font-size: 1.1rem; line-height: 1;">${n.icon || 'ℹ️'}</span>
-        <div style="flex: 1;">
-          <div style="font-size: 0.825rem; font-weight: ${n.unread ? '700' : '600'}; color: var(--navy);">${n.title}</div>
-          <div style="font-size: 0.775rem; color: #4B5563; line-height: 1.4; margin-top: 2px;">${n.message}</div>
-          <div style="font-size: 0.7rem; color: #9CA3AF; margin-top: 4px;">${n.date}</div>
+  try {
+    const notifs = await getNotifications();
+    if (notifs.length === 0) {
+      container.innerHTML = `
+        <div style="padding: 24px; text-align: center; color: var(--secondary-text); font-size: 0.85rem;">
+          No notifications yet.<br>You're all caught up!
+        </div>
+      `;
+      return;
+    }
+
+    const esc = typeof escapeHtml === "function" ? escapeHtml : (v => String(v || ""));
+    container.innerHTML = notifs.map(n => `
+      <div style="padding: 10px 16px; border-bottom: 1px solid #F1F5F9; background: ${n.unread ? '#F0F7FF' : 'white'}; cursor: pointer; transition: background 0.15s ease;" onclick="window.location.href='${getAppUrl(n.link)}'">
+        <div style="display: flex; gap: 8px; align-items: flex-start;">
+          <span style="font-size: 1.1rem; line-height: 1;">${n.icon || 'ℹ️'}</span>
+          <div style="flex: 1;">
+            <div style="font-size: 0.825rem; font-weight: ${n.unread ? '700' : '600'}; color: var(--navy);">${esc(n.title)}</div>
+            <div style="font-size: 0.775rem; color: #4B5563; line-height: 1.4; margin-top: 2px;">${esc(n.message)}</div>
+            <div style="font-size: 0.7rem; color: #9CA3AF; margin-top: 4px;">${esc(n.date)}</div>
+          </div>
         </div>
       </div>
-    </div>
-  `).join("");
+    `).join("");
+  } catch (err) {
+    container.innerHTML = `
+      <div style="padding: 20px; text-align: center; color: var(--danger, #EF4444); font-size: 0.825rem;">
+        Failed to load notifications.
+      </div>
+    `;
+  }
 }
 
 // Global Footer Render
@@ -576,12 +609,16 @@ function initMobileDrawer() {
 }
 
 // Update Wishlist Badge in Header
-function updateHeaderWishlistCount() {
+async function updateHeaderWishlistCount() {
   const badge = document.getElementById("nav-wishlist-badge");
   if (badge) {
-    const wishlist = getWishlist();
-    badge.textContent = wishlist.length;
-    badge.style.display = wishlist.length > 0 ? "inline-flex" : "none";
+    try {
+      const wishlist = await getWishlist();
+      badge.textContent = wishlist.length;
+      badge.style.display = wishlist.length > 0 ? "inline-flex" : "none";
+    } catch (e) {
+      badge.style.display = "none";
+    }
   }
 }
 
@@ -602,14 +639,17 @@ function initNavSearch() {
 }
 
 // Global Product Card HTML Generator Helper
-function renderProductCard(item) {
-  return renderListingCard(item);
+function renderProductCard(item, wishlistIds = []) {
+  return renderListingCard(item, wishlistIds);
 }
 
 // Global ListingCard HTML Generator (Figma design compliant with ₹ INR Currency)
-function renderListingCard(item) {
-  const wishlisted = isWishlisted(item.id);
+function renderListingCard(item, wishlistIds = []) {
+  const wishlisted = Array.isArray(wishlistIds)
+    ? wishlistIds.includes(String(item.id))
+    : (wishlistIds instanceof Set ? wishlistIds.has(String(item.id)) : false);
   const type = (item.type || "sell").toLowerCase();
+  const esc = typeof escapeHtml === "function" ? escapeHtml : (v => String(v || ""));
   
   let badgeLabel = "SELL";
   let badgeClass = "type-sell";
@@ -641,11 +681,11 @@ function renderListingCard(item) {
   const fallbackSvg = getCategoryPlaceholderSvg(item.category || "Other");
 
   return `
-    <div class="hp-listing-card" data-id="${item.id}" onclick="if(!event.target.closest('.hp-listing-fav-btn') && !event.target.closest('a')) window.location.href='${itemDetailsUrl}'">
+    <div class="hp-listing-card" data-id="${esc(item.id)}" onclick="if(!event.target.closest('.hp-listing-fav-btn') && !event.target.closest('a')) window.location.href='${itemDetailsUrl}'">
       <div class="hp-listing-img-wrap">
-        <img src="${item.image || fallbackSvg}" alt="${item.title}" class="hp-listing-img" loading="lazy" onerror="this.src='${fallbackSvg}'" />
+        <img src="${esc(item.image || fallbackSvg)}" alt="${esc(item.title)}" class="hp-listing-img" loading="lazy" onerror="this.src='${fallbackSvg}'" />
         <span class="hp-listing-type-badge ${badgeClass}">${badgeLabel}</span>
-        <button class="hp-listing-fav-btn ${wishlisted ? 'active' : ''}" data-id="${item.id}" title="${wishlisted ? 'Remove from Wishlist' : 'Add to Wishlist'}" onclick="handleWishlistClick(event, '${item.id}')">
+        <button class="hp-listing-fav-btn ${wishlisted ? 'active' : ''}" data-id="${esc(item.id)}" title="${wishlisted ? 'Remove from Wishlist' : 'Add to Wishlist'}" onclick="handleWishlistClick(event, '${esc(item.id)}')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="${heartFill}" stroke="${heartStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
           </svg>
@@ -653,18 +693,18 @@ function renderListingCard(item) {
       </div>
       <div class="hp-listing-body">
         <div class="hp-listing-top-row">
-          <span class="hp-listing-category">${item.category}</span>
-          <span class="hp-listing-condition">${item.condition}</span>
+          <span class="hp-listing-category">${esc(item.category)}</span>
+          <span class="hp-listing-condition">${esc(item.condition)}</span>
         </div>
-        <a href="${itemDetailsUrl}" class="hp-listing-title" onclick="event.stopPropagation();">${item.title}</a>
+        <a href="${itemDetailsUrl}" class="hp-listing-title" onclick="event.stopPropagation();">${esc(item.title)}</a>
         <div class="hp-listing-seller-row">
-          <div class="hp-listing-seller-avatar">${sellerInitial}</div>
-          <span class="hp-listing-seller-name">${item.sellerName}</span>
-          <span class="hp-listing-seller-uni">🎓 ${item.sellerUniversity}</span>
-          <span class="hp-listing-time">🕒 ${item.postedDate || 'Recent'}</span>
+          <div class="hp-listing-seller-avatar">${esc(sellerInitial)}</div>
+          <span class="hp-listing-seller-name">${esc(item.sellerName)}</span>
+          <span class="hp-listing-seller-uni">🎓 ${esc(item.sellerUniversity)}</span>
+          <span class="hp-listing-time">🕒 ${esc(item.postedDate || 'Recent')}</span>
         </div>
         <div class="hp-listing-price-row">
-          <span class="hp-listing-price ${priceClass}">${priceText}</span>
+          <span class="hp-listing-price ${priceClass}">${esc(priceText)}</span>
           <a href="${itemDetailsUrl}" class="hp-listing-view-btn" onclick="event.stopPropagation();">View Details</a>
         </div>
       </div>
@@ -673,39 +713,40 @@ function renderListingCard(item) {
 }
 
 // Global Wishlist Button Click Handler
-function handleWishlistClick(event, itemId) {
+async function handleWishlistClick(event, itemId) {
   if (event) {
     event.preventDefault();
     event.stopPropagation();
   }
-  const added = toggleWishlist(itemId);
-  updateHeaderWishlistCount();
+  try {
+    const added = await toggleWishlist(itemId);
+    await updateHeaderWishlistCount();
 
-  // Update all matching favorite buttons on the active page
-  document.querySelectorAll(`.hp-listing-fav-btn[data-id="${itemId}"], .item-card-wishlist-btn[data-id="${itemId}"]`).forEach(btn => {
+    // Update all matching favorite buttons on the active page
+    document.querySelectorAll(`.hp-listing-fav-btn[data-id="${itemId}"], .item-card-wishlist-btn[data-id="${itemId}"]`).forEach(btn => {
+      if (added) {
+        btn.classList.add("active");
+        const svg = btn.querySelector("svg");
+        if (svg) {
+          svg.setAttribute("fill", "#EF4444");
+          svg.setAttribute("stroke", "#EF4444");
+        }
+      } else {
+        btn.classList.remove("active");
+        const svg = btn.querySelector("svg");
+        if (svg) {
+          svg.setAttribute("fill", "none");
+          svg.setAttribute("stroke", "currentColor");
+        }
+      }
+    });
+
     if (added) {
-      btn.classList.add("active");
-      const svg = btn.querySelector("svg");
-      if (svg) {
-        svg.setAttribute("fill", "#EF4444");
-        svg.setAttribute("stroke", "#EF4444");
-      }
+      showToast("Added to your wishlist", "success");
     } else {
-      btn.classList.remove("active");
-      const svg = btn.querySelector("svg");
-      if (svg) {
-        svg.setAttribute("fill", "none");
-        svg.setAttribute("stroke", "currentColor");
-      }
+      showToast("Removed from wishlist", "info");
     }
-  });
-
-  if (added) {
-    showToast("Added to your wishlist", "success");
-  } else {
-    showToast("Removed from wishlist", "info");
+  } catch (err) {
+    showToast(err.message || "Please sign in to save items.", "warning");
   }
-
-  // Trigger event if wishlist page or other listeners need re-render
-  document.dispatchEvent(new CustomEvent("wishlistUpdated", { detail: { itemId, added } }));
 }

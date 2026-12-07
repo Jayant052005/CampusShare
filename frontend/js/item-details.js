@@ -4,9 +4,17 @@
 
 let currentItem = null;
 
-document.addEventListener("DOMContentLoaded", function() {
+document.addEventListener("DOMContentLoaded", async function() {
   const container = document.getElementById("item-details-container");
   if (!container) return;
+
+  container.innerHTML = `
+    <div class="mp-empty-state" style="padding: 80px 24px;">
+      <div style="font-size: 3rem; margin-bottom: 12px;">⏳</div>
+      <h2 class="mp-empty-title">Loading Listing...</h2>
+      <p class="mp-empty-desc">Fetching item details from CampusShare.</p>
+    </div>
+  `;
 
   // Resolve Item ID from query parameter or URL path
   const urlParams = new URLSearchParams(window.location.search);
@@ -24,37 +32,32 @@ document.addEventListener("DOMContentLoaded", function() {
     }
   }
 
-  // If still no ID provided, default to item "1" so user never sees a broken page
-  if (!itemId) {
-    itemId = "1";
-  }
-
-  let item = getItemById(itemId);
-  if (!item) {
-    // If not found in localStorage yet, fallback to default seed item
-    const items = getItems();
-    if (items.length > 0) {
-      item = items[0];
+  try {
+    let item = itemId ? await getItemById(itemId) : null;
+    if (!item && !itemId) {
+      const items = await getItems();
+      if (items.length > 0) item = items[0];
     }
+
+    if (!item) {
+      renderNotFound(container);
+      return;
+    }
+
+    currentItem = item;
+    await renderItemDetails(container, item);
+  } catch (err) {
+    console.error("Failed to load item details:", err);
+    const esc = typeof escapeHtml === "function" ? escapeHtml : (v => String(v || ""));
+    container.innerHTML = `
+      <div class="mp-empty-state" style="padding: 80px 24px;">
+        <div style="font-size: 3rem; margin-bottom: 12px;">⚠️</div>
+        <h2 class="mp-empty-title">Could Not Load Listing</h2>
+        <p class="mp-empty-desc">${esc(err.message)}</p>
+        <a href="explore.html" class="btn btn-primary btn-lg">Back to Marketplace →</a>
+      </div>
+    `;
   }
-
-  if (!item) {
-    renderNotFound(container);
-    return;
-  }
-
-  currentItem = item;
-
-  // Increment view counter
-  item.views = (item.views || 0) + 1;
-  const allItems = getItems();
-  const idx = allItems.findIndex(i => String(i.id) === String(item.id));
-  if (idx !== -1) {
-    allItems[idx].views = item.views;
-    localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(allItems));
-  }
-
-  renderItemDetails(container, item);
 });
 
 function renderNotFound(container) {
@@ -70,9 +73,18 @@ function renderNotFound(container) {
   `;
 }
 
-function renderItemDetails(container, item) {
+async function renderItemDetails(container, item) {
   const isOwner = getCurrentUser() && String(getCurrentUser().id) === String(item.sellerId);
-  const wishlisted = isWishlisted(item.id);
+  let wishlisted = false;
+  let wishlistIds = [];
+  let allItems = [];
+  try {
+    [wishlistIds, allItems] = await Promise.all([
+      getWishlist().catch(() => []),
+      getItems().catch(() => [])
+    ]);
+    wishlisted = wishlistIds.includes(String(item.id));
+  } catch (e) {}
   const type = (item.type || "sell").toLowerCase();
 
   // Badges & Pricing Format
@@ -112,7 +124,6 @@ function renderItemDetails(container, item) {
   const galleryImages = (item.images && item.images.length > 0) ? item.images : [item.image];
 
   // Related items (same category or nearby, excluding current item)
-  const allItems = getItems();
   let relatedItems = allItems.filter(i => String(i.id) !== String(item.id) && (i.category === item.category || i.sellerUniversity === item.sellerUniversity));
   if (relatedItems.length < 3) {
     const extra = allItems.filter(i => String(i.id) !== String(item.id) && !relatedItems.includes(i));
@@ -324,26 +335,30 @@ window.selectGalleryPhoto = function(url, thumbEl) {
 };
 
 // Toggle Wishlist on Details Page
-window.toggleDetailSave = function(itemId) {
-  const isAdded = toggleWishlist(itemId);
-  updateHeaderWishlistCount();
+window.toggleDetailSave = async function(itemId) {
+  try {
+    const isAdded = await toggleWishlist(itemId);
+    await updateHeaderWishlistCount();
 
-  const saveBtn = document.getElementById("id-detail-save-btn");
-  const saveIcon = document.getElementById("id-save-icon");
-  const saveText = document.getElementById("id-save-text");
+    const saveBtn = document.getElementById("id-detail-save-btn");
+    const saveIcon = document.getElementById("id-save-icon");
+    const saveText = document.getElementById("id-save-text");
 
-  if (saveBtn) {
-    if (isAdded) {
-      saveBtn.classList.add("active");
-      if (saveIcon) saveIcon.textContent = "❤️";
-      if (saveText) saveText.textContent = "Saved to Wishlist";
-      showToast("Saved to your wishlist", "success");
-    } else {
-      saveBtn.classList.remove("active");
-      if (saveIcon) saveIcon.textContent = "🤍";
-      if (saveText) saveText.textContent = "Save Item";
-      showToast("Removed from wishlist", "info");
+    if (saveBtn) {
+      if (isAdded) {
+        saveBtn.classList.add("active");
+        if (saveIcon) saveIcon.textContent = "❤️";
+        if (saveText) saveText.textContent = "Saved to Wishlist";
+        showToast("Saved to your wishlist", "success");
+      } else {
+        saveBtn.classList.remove("active");
+        if (saveIcon) saveIcon.textContent = "🤍";
+        if (saveText) saveText.textContent = "Save Item";
+        showToast("Removed from wishlist", "info");
+      }
     }
+  } catch (err) {
+    showToast(err.message || "Please sign in to save items.", "warning");
   }
 };
 
@@ -411,13 +426,13 @@ window.fillQuickMessage = function(text) {
 document.addEventListener("DOMContentLoaded", function() {
   const contactForm = document.getElementById("contact-seller-form");
   if (contactForm) {
-    contactForm.addEventListener("submit", function(e) {
+    contactForm.addEventListener("submit", async function(e) {
       e.preventDefault();
       const input = document.getElementById("modal-message-input");
       const msg = input ? input.value.trim() : "";
       if (!msg || !currentItem) return;
 
-      const conv = typeof createOrGetConversation === "function" ? createOrGetConversation(currentItem.id, msg) : null;
+      const conv = typeof createOrGetConversation === "function" ? await createOrGetConversation(currentItem.id, msg) : null;
 
       closeContactModal();
       if (input) input.value = "";

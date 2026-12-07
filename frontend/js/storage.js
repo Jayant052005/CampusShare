@@ -1,25 +1,31 @@
 /* ==========================================================================
-   CampusShare - Unified LocalStorage & Data Models Layer
-   Strictly adheres to:
-   - Currency: Indian Rupees (₹ INR) only
-   - Real Data First & Zero Fake Statistics/Artifacts
-   - Robust Database-Ready Architecture
+   CampusShare - Async Supabase Data Repository & Utilities
+   - Currency: Indian Rupees (₹ INR) stored in integer paise in PostgreSQL
+   - Storage: Object paths stored in `items.images`, resolved via `item-images`
+   - No silent localStorage fallback on Supabase errors
    ========================================================================== */
 
 const STORAGE_KEYS = {
-  ITEMS: "campus_share_items",
-  WISHLIST: "campus_share_wishlist",
   CONVERSATIONS: "campus_share_conversations",
-  NOTIFICATIONS: "campus_share_notifications",
-  TRANSACTIONS: "campus_share_transactions",
-  REVIEWS: "campus_share_reviews",
   CURRENT_USER: "campus_share_current_user",
-  USERS: "campus_share_all_users",
-  SETTINGS: "campus_share_settings",
-  INIT_FLAG: "campus_share_v9_clean_zero_dummy"
+  SETTINGS: "campus_share_settings"
 };
 
-// Indian Rupee (INR) Formatter Utility
+const ITEM_IMAGES_BUCKET = "item-images";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 0. CORE HELPERS & SECURITY UTILITIES
+// ─────────────────────────────────────────────────────────────────────────────
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function formatINR(amount) {
   if (amount === undefined || amount === null || amount === "" || isNaN(amount)) {
     return "₹ —";
@@ -29,7 +35,18 @@ function formatINR(amount) {
   return "₹" + num.toLocaleString("en-IN");
 }
 
-// Global SVG & Icon Placeholders (Clean CSS/SVG, NO AI-generated images)
+function formatRelativeDate(isoString) {
+  if (!isoString) return "Recent";
+  const date = new Date(isoString);
+  if (isNaN(date.getTime())) return "Recent";
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+  if (diffSec < 60) return "Just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`;
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
 function getCategoryPlaceholderSvg(category) {
   const iconMap = {
     Books: "📚",
@@ -44,337 +61,727 @@ function getCategoryPlaceholderSvg(category) {
     Other: "📦"
   };
   const icon = iconMap[category] || "📦";
-  return `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='400' viewBox='0 0 600 400'%3E%3Crect width='600' height='400' fill='%23F1F5F9'/%3E%3Ccircle cx='300' cy='180' r='60' fill='%23E2E8F0'/%3E%3Ctext x='300' y='200' font-size='48' text-anchor='middle' font-family='sans-serif'%3E${encodeURIComponent(icon)}%3C/text%3E%3Ctext x='300' y='270' font-size='18' font-weight='600' fill='%2364748B' text-anchor='middle' font-family='sans-serif'%3E${encodeURIComponent(category || 'Campus Item')}%3C/text%3E%3C/svg%3E`;
+  return `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='400' viewBox='0 0 600 400'%3E%3Crect width='600' height='400' fill='%23F1F5F9'/%3E%3Ccircle cx='300' cy='180' r='60' fill='%23E2E8F0'/%3E%3Ctext x='300' y='200' font-size='48' text-anchor='middle' font-family='sans-serif'%3E${encodeURIComponent(icon)}%3C/text%3E%3Ctext x='300' y='270' font-size='18' font-weight='600' fill='%2364748B' text-anchor='middle' font-family='sans-serif'%3E${encodeURIComponent(category || "Campus Item")}%3C/text%3E%3C/svg%3E`;
 }
 
-// Initialize LocalStorage Layer
-function initStorage() {
-  if (!localStorage.getItem(STORAGE_KEYS.INIT_FLAG)) {
-    localStorage.removeItem(STORAGE_KEYS.ITEMS);
-    localStorage.removeItem(STORAGE_KEYS.WISHLIST);
-    localStorage.removeItem(STORAGE_KEYS.CONVERSATIONS);
-    localStorage.removeItem(STORAGE_KEYS.NOTIFICATIONS);
-    localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-    localStorage.removeItem(STORAGE_KEYS.REVIEWS);
-    localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-    localStorage.removeItem(STORAGE_KEYS.USERS);
-    localStorage.setItem(STORAGE_KEYS.INIT_FLAG, "true");
-
-    // Real authenticated users only - no hardcoded/dummy users
-
-    // Zero dummy data: conversations, notifications, items, wishlist, transactions, reviews
-    localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.WISHLIST, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.REVIEWS, JSON.stringify([]));
+async function getSupabaseClient() {
+  if (typeof window !== "undefined" && window.supabaseClient) {
+    return window.supabaseClient;
   }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. LISTINGS DATA ACCESS
-// ─────────────────────────────────────────────────────────────────────────────
-function getItems() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.ITEMS)) || [];
-  } catch (e) {
-    return [];
+  for (let i = 0; i < 80; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (typeof window !== "undefined" && window.supabaseClient) {
+      return window.supabaseClient;
+    }
   }
+  throw new Error("Supabase client is not initialized.");
 }
 
-function getItemById(id) {
-  const items = getItems();
-  return items.find(item => String(item.id) === String(id)) || null;
+async function getAuthenticatedAuthUser() {
+  const sb = await getSupabaseClient();
+  const { data, error } = await sb.auth.getUser();
+  if (error || !data?.user) return null;
+  return data.user;
 }
 
-function saveItem(itemData) {
-  const items = getItems();
-  const currentUser = getCurrentUser();
-  const type = (itemData.type || "sell").toLowerCase();
-  const priceVal = parseFloat(itemData.price) || 0;
+function resolveItemImageUrl(sb, pathOrUrl, category) {
+  if (!pathOrUrl) return getCategoryPlaceholderSvg(category);
+  if (
+    pathOrUrl.startsWith("http://") ||
+    pathOrUrl.startsWith("https://") ||
+    pathOrUrl.startsWith("data:")
+  ) {
+    return pathOrUrl;
+  }
+  const { data } = sb.storage.from(ITEM_IMAGES_BUCKET).getPublicUrl(pathOrUrl);
+  return data?.publicUrl || getCategoryPlaceholderSvg(category);
+}
 
-  let priceDisplay = formatINR(priceVal);
+function mapDbItemToUi(sb, row) {
+  const seller = row.seller || {};
+  const type = (row.type || "sell").toLowerCase();
+  const priceRupees = row.price_paise !== null && row.price_paise !== undefined
+    ? Math.round(Number(row.price_paise) / 100)
+    : 0;
+  const origRupees = row.original_price_paise !== null && row.original_price_paise !== undefined
+    ? Math.round(Number(row.original_price_paise) / 100)
+    : 0;
+  const depositRupees = row.deposit_paise !== null && row.deposit_paise !== undefined
+    ? Math.round(Number(row.deposit_paise) / 100)
+    : 0;
+
+  let priceDisplay = formatINR(priceRupees);
   if (type === "donate") {
     priceDisplay = "FREE";
   } else if (type === "lend") {
-    priceDisplay = itemData.lendDuration ? `Lend • ${itemData.lendDuration}` : "Lend";
+    priceDisplay = row.lend_duration ? `Lend • ${row.lend_duration}` : "Lend";
   } else if (type === "exchange") {
     priceDisplay = "Exchange";
   }
 
-  const primaryImage = itemData.image || (itemData.images && itemData.images[0]) || getCategoryPlaceholderSvg(itemData.category);
-  const allImages = (itemData.images && itemData.images.length > 0) ? itemData.images : [primaryImage];
+  const rawPaths = Array.isArray(row.images) ? row.images : [];
+  const resolvedImages = rawPaths.length > 0
+    ? rawPaths.map(p => resolveItemImageUrl(sb, p, row.category))
+    : [getCategoryPlaceholderSvg(row.category)];
 
-  const newItem = {
-    id: "item_" + Date.now(),
-    title: itemData.title,
-    category: itemData.category || "Other",
-    type: type,
-    price: priceVal,
-    priceDisplay: priceDisplay,
-    originalPrice: parseFloat(itemData.originalPrice) || 0,
-    condition: itemData.condition || "Good",
-    description: itemData.description || "",
-    image: primaryImage,
-    images: allImages,
-    sellerId: currentUser ? currentUser.id : "usr_current",
-    sellerName: currentUser ? currentUser.name : "Student Seller",
-    sellerUniversity: currentUser ? currentUser.university : "Campus Community",
-    location: itemData.location || "Campus Center",
-    postedDate: "Just now",
-    status: "active", // active | sold | paused | donated | lent
-    views: 1,
+  return {
+    id: row.id,
+    title: row.title,
+    category: row.category || "Other",
+    type,
+    price: priceRupees,
+    priceDisplay,
+    originalPrice: origRupees,
+    condition: row.condition || "Good",
+    description: row.description || "",
+    image: resolvedImages[0],
+    images: resolvedImages,
+    imagePaths: rawPaths,
+    sellerId: row.seller_id,
+    sellerName: seller.name || "Campus Student",
+    sellerUniversity: seller.university || "Campus Community",
+    sellerAvatar: seller.avatar_url || "",
+    verified: Boolean(seller.verified),
+    location: row.pickup_location || "Campus Center",
+    postedDate: formatRelativeDate(row.created_at),
+    createdAt: row.created_at,
+    status: row.status || "active",
+    views: row.views_count || 0,
     favorites: 0,
     rating: "—",
     reviewsCount: 0,
-    verified: currentUser ? currentUser.verified : false,
-    negotiable: !!itemData.negotiable,
-    lendDuration: itemData.lendDuration || "",
-    deposit: parseFloat(itemData.deposit) || 0,
-    exchangeFor: itemData.exchangeFor || "",
-    isDemo: false
+    negotiable: Boolean(row.negotiable),
+    lendDuration: row.lend_duration || "",
+    deposit: depositRupees,
+    exchangeFor: row.exchange_for || ""
+  };
+}
+
+function dataUrlToBlob(dataUrl) {
+  const parts = dataUrl.split(",");
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : "image/png";
+  const bstr = atob(parts[1]);
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+  while (n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+  return new Blob([u8arr], { type: mime });
+}
+
+async function uploadItemImages(sb, userId, photos = [], photoFilesMap = null) {
+  const storedPaths = [];
+  for (let i = 0; i < photos.length; i++) {
+    const entry = photos[i];
+    if (!entry) continue;
+
+    // Skip inline SVG category placeholders; DB stores empty array and UI renders fallback
+    if (typeof entry === "string" && entry.startsWith("data:image/svg+xml")) {
+      continue;
+    }
+
+    // Already a storage object path or external URL
+    if (typeof entry === "string" && !entry.startsWith("data:")) {
+      storedPaths.push(entry);
+      continue;
+    }
+
+    let fileOrBlob = null;
+    let ext = "png";
+    if (entry instanceof File || entry instanceof Blob) {
+      fileOrBlob = entry;
+      const nameExt = entry.name ? entry.name.split(".").pop() : "";
+      ext = nameExt || (entry.type ? entry.type.split("/")[1] : "png") || "png";
+    } else if (typeof entry === "string" && entry.startsWith("data:")) {
+      if (photoFilesMap && typeof photoFilesMap.get === "function" && photoFilesMap.has(entry)) {
+        fileOrBlob = photoFilesMap.get(entry);
+        const nameExt = fileOrBlob.name ? fileOrBlob.name.split(".").pop() : "";
+        ext = nameExt || "png";
+      } else {
+        fileOrBlob = dataUrlToBlob(entry);
+        ext = (fileOrBlob.type && fileOrBlob.type.split("/")[1]) || "png";
+      }
+    }
+
+    if (!fileOrBlob) continue;
+    const safeExt = ext.replace(/[^a-zA-Z0-9]/g, "").toLowerCase() || "png";
+    const objectPath = `${userId}/${Date.now()}_${i}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
+
+    const { data, error } = await sb.storage
+      .from(ITEM_IMAGES_BUCKET)
+      .upload(objectPath, fileOrBlob, { upsert: false });
+
+    if (error) {
+      throw new Error(`Image upload failed: ${error.message}`);
+    }
+    if (data?.path) {
+      storedPaths.push(data.path);
+    }
+  }
+  return storedPaths;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. LISTINGS DATA ACCESS (Supabase PostgreSQL + `item-images` Storage)
+// ─────────────────────────────────────────────────────────────────────────────
+async function getItems(filters = {}) {
+  const sb = await getSupabaseClient();
+  let query = sb
+    .from("items")
+    .select(`
+      id, seller_id, title, description, category, type, condition,
+      price_paise, original_price_paise, negotiable, lend_duration,
+      deposit_paise, exchange_for, pickup_location, images, status,
+      views_count, created_at, updated_at,
+      seller:public_profiles!seller_id (id, name, university, avatar_url, verified)
+    `)
+    .order("created_at", { ascending: false });
+
+  if (!filters.includeOwnInactive) {
+    query = query.eq("status", "active");
+  }
+  if (filters.sellerId) {
+    query = query.eq("seller_id", filters.sellerId);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    throw new Error(`Failed to load listings: ${error.message}`);
+  }
+  return (data || []).map(row => mapDbItemToUi(sb, row));
+}
+
+async function getItemById(id) {
+  if (!id) return null;
+  const sb = await getSupabaseClient();
+  const { data, error } = await sb
+    .from("items")
+    .select(`
+      id, seller_id, title, description, category, type, condition,
+      price_paise, original_price_paise, negotiable, lend_duration,
+      deposit_paise, exchange_for, pickup_location, images, status,
+      views_count, created_at, updated_at,
+      seller:public_profiles!seller_id (id, name, university, avatar_url, verified)
+    `)
+    .eq("id", id)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to load listing: ${error.message}`);
+  }
+  return data ? mapDbItemToUi(sb, data) : null;
+}
+
+async function saveItem(itemData) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) {
+    throw new Error("Please sign in to publish a listing.");
+  }
+
+  const type = (itemData.type || "sell").toLowerCase();
+  const priceRupees = parseFloat(itemData.price) || 0;
+  const origRupees = parseFloat(itemData.originalPrice) || 0;
+  const depositRupees = parseFloat(itemData.deposit) || 0;
+
+  const rawPhotos = Array.isArray(itemData.images) && itemData.images.length > 0
+    ? itemData.images
+    : (itemData.image ? [itemData.image] : []);
+
+  const imagePaths = await uploadItemImages(sb, authUser.id, rawPhotos, itemData.photoFilesMap);
+
+  const payload = {
+    seller_id: authUser.id,
+    title: String(itemData.title || "").trim(),
+    description: String(itemData.description || "").trim(),
+    category: itemData.category || "Other",
+    type,
+    condition: itemData.condition || "Good",
+    price_paise: type === "donate" ? 0 : Math.round(priceRupees * 100),
+    original_price_paise: origRupees > 0 ? Math.round(origRupees * 100) : null,
+    negotiable: Boolean(itemData.negotiable),
+    lend_duration: type === "lend" ? (itemData.lendDuration || null) : null,
+    deposit_paise: type === "lend" && depositRupees > 0 ? Math.round(depositRupees * 100) : null,
+    exchange_for: type === "exchange" ? (String(itemData.exchangeFor || "").trim() || null) : null,
+    pickup_location: String(itemData.location || "Campus Center").trim(),
+    images: imagePaths,
+    status: "active"
   };
 
-  items.unshift(newItem);
-  localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(items));
+  const { data, error } = await sb
+    .from("items")
+    .insert(payload)
+    .select(`
+      id, seller_id, title, description, category, type, condition,
+      price_paise, original_price_paise, negotiable, lend_duration,
+      deposit_paise, exchange_for, pickup_location, images, status,
+      views_count, created_at, updated_at,
+      seller:public_profiles!seller_id (id, name, university, avatar_url, verified)
+    `)
+    .single();
 
-  // Add system notification for published listing
-  addNotification(
-    "Listing Published",
-    `Your listing for "${newItem.title}" is now active in the campus marketplace.`,
-    `item-details.html?id=${newItem.id}`,
-    "📦"
-  );
+  if (error) {
+    throw new Error(`Failed to publish listing: ${error.message}`);
+  }
 
-  return newItem;
+  document.dispatchEvent(new CustomEvent("notificationsUpdated"));
+  return mapDbItemToUi(sb, data);
 }
 
-function updateItem(id, updates) {
-  const items = getItems();
-  const index = items.findIndex(item => String(item.id) === String(id));
-  if (index !== -1) {
-    items[index] = { ...items[index], ...updates };
-    if (updates.price !== undefined && items[index].type === 'sell') {
-      items[index].priceDisplay = formatINR(updates.price);
-    }
-    localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(items));
-    return items[index];
+async function updateItem(id, updates) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) throw new Error("Please sign in to update listings.");
+
+  const dbUpdates = {};
+  if (updates.title !== undefined) dbUpdates.title = String(updates.title).trim();
+  if (updates.description !== undefined) dbUpdates.description = String(updates.description).trim();
+  if (updates.status !== undefined) dbUpdates.status = updates.status;
+  if (updates.price !== undefined) dbUpdates.price_paise = Math.round(Number(updates.price) * 100);
+  if (updates.location !== undefined) dbUpdates.pickup_location = String(updates.location).trim();
+
+  const { data, error } = await sb
+    .from("items")
+    .update(dbUpdates)
+    .eq("id", id)
+    .eq("seller_id", authUser.id)
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update listing: ${error.message}`);
   }
-  return null;
+  return data ? mapDbItemToUi(sb, data) : null;
 }
 
-function updateItemStatus(id, newStatus) {
-  const items = getItems();
-  const index = items.findIndex(item => String(item.id) === String(id));
-  if (index !== -1) {
-    items[index].status = newStatus;
-    localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(items));
-    return true;
+async function updateItemStatus(id, newStatus) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) throw new Error("Please sign in to update listing status.");
+
+  const { error } = await sb
+    .from("items")
+    .update({ status: newStatus })
+    .eq("id", id)
+    .eq("seller_id", authUser.id);
+
+  if (error) {
+    throw new Error(`Failed to update status: ${error.message}`);
   }
-  return false;
+  return true;
 }
 
-function deleteItem(id) {
-  let items = getItems();
-  items = items.filter(item => String(item.id) !== String(id));
-  localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(items));
-  // Also remove from wishlist if present
-  let wishlist = getWishlist();
-  if (wishlist.includes(String(id))) {
-    toggleWishlist(String(id));
+async function deleteItem(id) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) throw new Error("Please sign in to delete listings.");
+
+  const { error } = await sb
+    .from("items")
+    .delete()
+    .eq("id", id)
+    .eq("seller_id", authUser.id);
+
+  if (error) {
+    throw new Error(`Failed to delete listing: ${error.message}`);
   }
+  return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. WISHLIST ACCESS
+// 2. WISHLIST ACCESS (Supabase PostgreSQL)
 // ─────────────────────────────────────────────────────────────────────────────
-function getWishlist() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.WISHLIST)) || [];
-  } catch (e) {
-    return [];
+async function getWishlist() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return [];
+
+  const { data, error } = await sb
+    .from("wishlist")
+    .select("item_id")
+    .eq("user_id", authUser.id);
+
+  if (error) {
+    throw new Error(`Failed to load wishlist: ${error.message}`);
   }
+  return (data || []).map(row => String(row.item_id));
 }
 
-function isWishlisted(itemId) {
-  const wishlist = getWishlist();
-  return wishlist.includes(String(itemId));
+async function isWishlisted(itemId) {
+  const list = await getWishlist();
+  return list.includes(String(itemId));
 }
 
 const isItemInWishlist = isWishlisted;
 
-function toggleWishlist(itemId) {
-  let wishlist = getWishlist();
-  const sId = String(itemId);
-  let isAdded = false;
+async function toggleWishlist(itemId) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) {
+    throw new Error("Please sign in to save items to your wishlist.");
+  }
 
-  if (wishlist.includes(sId)) {
-    wishlist = wishlist.filter(id => id !== sId);
+  const sId = String(itemId);
+  const { data: existing, error: checkErr } = await sb
+    .from("wishlist")
+    .select("id")
+    .eq("user_id", authUser.id)
+    .eq("item_id", sId)
+    .maybeSingle();
+
+  if (checkErr) {
+    throw new Error(`Failed to check wishlist: ${checkErr.message}`);
+  }
+
+  let isAdded = false;
+  if (existing?.id) {
+    const { error: delErr } = await sb
+      .from("wishlist")
+      .delete()
+      .eq("id", existing.id)
+      .eq("user_id", authUser.id);
+    if (delErr) throw new Error(`Failed to remove from wishlist: ${delErr.message}`);
   } else {
-    wishlist.push(sId);
+    const { error: insErr } = await sb
+      .from("wishlist")
+      .insert({ user_id: authUser.id, item_id: sId });
+    if (insErr) throw new Error(`Failed to save to wishlist: ${insErr.message}`);
     isAdded = true;
   }
 
-  localStorage.setItem(STORAGE_KEYS.WISHLIST, JSON.stringify(wishlist));
-
-  // Update item favorites count
-  const items = getItems();
-  const item = items.find(i => String(i.id) === sId);
-  if (item) {
-    item.favorites = isAdded ? ((item.favorites || 0) + 1) : Math.max(0, (item.favorites || 0) - 1);
-    localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(items));
-  }
-
-  // Trigger sync event
+  const updated = await getWishlist();
   document.dispatchEvent(new CustomEvent("wishlistUpdated", {
-    detail: { itemId: sId, added: isAdded, count: wishlist.length }
+    detail: { itemId: sId, added: isAdded, count: updated.length }
   }));
 
   return isAdded;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. MESSAGES & CONVERSATIONS ACCESS
-// ─────────────────────────────────────────────────────────────────────────────
-function getConversations() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.CONVERSATIONS)) || [];
-  } catch (e) {
-    return [];
+async function clearWishlist() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) throw new Error("Please sign in to clear your wishlist.");
+
+  const { error } = await sb
+    .from("wishlist")
+    .delete()
+    .eq("user_id", authUser.id);
+
+  if (error) {
+    throw new Error(`Failed to clear wishlist: ${error.message}`);
   }
+
+  document.dispatchEvent(new CustomEvent("wishlistUpdated", {
+    detail: { itemId: null, added: false, count: 0 }
+  }));
+  return true;
 }
 
-function getConversationById(convId) {
-  const convs = getConversations();
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. NOTIFICATIONS SYSTEM (Supabase PostgreSQL)
+// ─────────────────────────────────────────────────────────────────────────────
+async function getNotifications() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return [];
+
+  const { data, error } = await sb
+    .from("notifications")
+    .select("id, type, title, message, link, is_read, created_at")
+    .eq("user_id", authUser.id)
+    .order("created_at", { ascending: false })
+    .limit(30);
+
+  if (error) {
+    throw new Error(`Failed to load notifications: ${error.message}`);
+  }
+
+  return (data || []).map(n => ({
+    id: n.id,
+    title: n.title,
+    message: n.message,
+    date: formatRelativeDate(n.created_at),
+    unread: !n.is_read,
+    link: n.link || "#",
+    icon: n.type === "listing" ? "📦" : (n.type === "message" ? "💬" : "ℹ️")
+  }));
+}
+
+async function markNotificationsRead() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return;
+
+  const { error } = await sb
+    .from("notifications")
+    .update({ is_read: true })
+    .eq("user_id", authUser.id)
+    .eq("is_read", false);
+
+  if (error) {
+    throw new Error(`Failed to mark notifications read: ${error.message}`);
+  }
+  document.dispatchEvent(new CustomEvent("notificationsUpdated"));
+}
+
+async function getUnreadNotificationCount() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return 0;
+
+  const { count, error } = await sb
+    .from("notifications")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", authUser.id)
+    .eq("is_read", false);
+
+  if (error) return 0;
+  return count || 0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. MESSAGING (Phase 5: Supabase Conversations, Paginated Messages & Realtime)
+// ─────────────────────────────────────────────────────────────────────────────
+function formatMessageTime(isoString) {
+  if (!isoString) return "Just now";
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return "Just now";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function mapDbMessageToUi(row, currentUserId) {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    senderId: row.sender_id,
+    text: row.body,
+    timestamp: formatMessageTime(row.created_at),
+    createdAt: row.created_at,
+    isRead: Boolean(row.is_read),
+    isMe: currentUserId ? String(row.sender_id) === String(currentUserId) : false
+  };
+}
+
+async function getConversations() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return [];
+
+  const { data, error } = await sb
+    .from("conversations")
+    .select(`
+      id, item_id, buyer_id, seller_id, created_at, updated_at,
+      item:items (id, title, price_paise, type, category, images, status),
+      buyer:public_profiles!buyer_id (id, name, university, avatar_url),
+      seller:public_profiles!seller_id (id, name, university, avatar_url)
+    `)
+    .or(`buyer_id.eq.${authUser.id},seller_id.eq.${authUser.id}`)
+    .order("updated_at", { ascending: false });
+
+  if (error) {
+    throw new Error(`Failed to load conversations: ${error.message}`);
+  }
+
+  return (data || []).map(c => {
+    const isBuyer = String(c.buyer_id) === String(authUser.id);
+    const peer = isBuyer ? (c.seller || {}) : (c.buyer || {});
+    const item = c.item || {};
+    const firstImg = Array.isArray(item.images) && item.images.length > 0
+      ? resolveItemImageUrl(sb, item.images[0], item.category)
+      : getCategoryPlaceholderSvg(item.category || "Other");
+
+    const itemPrice = item.price_paise !== null && item.price_paise !== undefined
+      ? Math.round(Number(item.price_paise) / 100)
+      : 0;
+
+    return {
+      id: c.id,
+      itemId: c.item_id,
+      itemTitle: item.title || "Campus Listing",
+      itemPrice,
+      itemStatus: item.type === "exchange"
+        ? "Negotiating campus exchange"
+        : (item.type === "lend" ? "Requesting borrow" : (item.type === "donate" ? "Requesting donation" : "Inquiring about item")),
+      itemImage: firstImg,
+      buyerId: c.buyer_id,
+      sellerId: c.seller_id,
+      otherUser: {
+        id: peer.id || (isBuyer ? c.seller_id : c.buyer_id),
+        name: peer.name || "Campus Student",
+        university: peer.university || "Campus Community",
+        online: true,
+        avatar: peer.avatar_url || ""
+      },
+      lastUpdated: formatRelativeDate(c.updated_at),
+      updatedAt: c.updated_at,
+      messages: []
+    };
+  });
+}
+
+async function getConversationById(convId) {
+  if (!convId) return null;
+  const convs = await getConversations();
   return convs.find(c => String(c.id) === String(convId)) || null;
 }
 
-function sendChatMessage(convId, text) {
-  const convs = getConversations();
-  const currentUser = getCurrentUser();
-  const targetConv = convs.find(c => String(c.id) === String(convId));
+async function getMessages(conversationId, { limit = 30, before = null } = {}) {
+  if (!conversationId) return { messages: [], hasMore: false };
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return { messages: [], hasMore: false };
 
-  if (!targetConv || !text.trim()) return null;
+  let query = sb
+    .from("messages")
+    .select("id, conversation_id, sender_id, body, is_read, created_at")
+    .eq("conversation_id", conversationId)
+    .order("created_at", { ascending: false })
+    .limit(limit + 1);
 
-  const newMsg = {
-    id: "msg_" + Date.now(),
-    senderId: currentUser ? currentUser.id : "usr_current",
-    text: text.trim(),
-    timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    isMe: true
-  };
+  if (before) {
+    query = query.lt("created_at", before);
+  }
 
-  targetConv.messages.push(newMsg);
-  targetConv.lastUpdated = "Just now";
-  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(convs));
-  return newMsg;
+  const { data, error } = await query;
+  if (error) {
+    throw new Error(`Failed to load messages: ${error.message}`);
+  }
+
+  const rows = data || [];
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const chronological = pageRows.reverse().map(r => mapDbMessageToUi(r, authUser.id));
+
+  return { messages: chronological, hasMore };
 }
 
-function createOrGetConversation(itemId, initialText = "") {
-  const convs = getConversations();
-  const item = getItemById(itemId);
-  const currentUser = getCurrentUser();
+async function sendChatMessage(convId, text) {
+  const trimmed = String(text || "").trim();
+  if (!convId || !trimmed) return null;
 
-  if (!item) return null;
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) {
+    throw new Error("Please sign in to send messages.");
+  }
 
-  // Check if conversation already exists for this item
-  let existing = convs.find(c => String(c.itemId) === String(itemId));
-  if (existing) {
-    if (initialText) {
-      sendChatMessage(existing.id, initialText);
+  const { data, error } = await sb
+    .from("messages")
+    .insert({
+      conversation_id: convId,
+      sender_id: authUser.id,
+      body: trimmed
+    })
+    .select("id, conversation_id, sender_id, body, is_read, created_at")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to send message: ${error.message}`);
+  }
+
+  return mapDbMessageToUi(data, authUser.id);
+}
+
+async function markConversationMessagesRead(convId) {
+  if (!convId) return;
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return;
+
+  await sb
+    .from("messages")
+    .update({ is_read: true })
+    .eq("conversation_id", convId)
+    .neq("sender_id", authUser.id)
+    .eq("is_read", false);
+}
+
+async function createOrGetConversation(itemId, initialText = "") {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) {
+    throw new Error("Please sign in to message the seller.");
+  }
+
+  const item = await getItemById(itemId);
+  if (!item) {
+    throw new Error("Listing not found.");
+  }
+  if (String(item.sellerId) === String(authUser.id)) {
+    throw new Error("You cannot start a conversation on your own listing.");
+  }
+
+  const { data: existing, error: findErr } = await sb
+    .from("conversations")
+    .select("id")
+    .eq("item_id", item.id)
+    .eq("buyer_id", authUser.id)
+    .maybeSingle();
+
+  if (findErr) {
+    throw new Error(`Failed to lookup conversation: ${findErr.message}`);
+  }
+
+  let convId = existing?.id || null;
+  if (!convId) {
+    const { data: inserted, error: insErr } = await sb
+      .from("conversations")
+      .insert({
+        item_id: item.id,
+        buyer_id: authUser.id,
+        seller_id: item.sellerId
+      })
+      .select("id")
+      .single();
+
+    if (insErr) {
+      throw new Error(`Failed to start conversation: ${insErr.message}`);
     }
-    return existing;
+    convId = inserted.id;
   }
 
-  // Create new conversation
-  const newConv = {
-    id: "conv_" + Date.now(),
-    itemId: item.id,
-    itemTitle: item.title,
-    itemPrice: item.price,
-    itemStatus: item.type === "exchange" ? "Negotiating campus exchange" : (item.type === "lend" ? "Requesting borrow" : (item.type === "donate" ? "Requesting donation" : "Inquiring about item")),
-    itemImage: item.image || getCategoryPlaceholderSvg(item.category),
-    otherUser: {
-      id: item.sellerId || "usr_seller",
-      name: item.sellerName || "Campus Student",
-      university: item.sellerUniversity || "Stanford University",
-      online: true,
-      avatar: ""
-    },
-    lastUpdated: "Just now",
-    messages: initialText ? [
+  if (initialText && initialText.trim()) {
+    await sendChatMessage(convId, initialText.trim());
+  }
+
+  return await getConversationById(convId);
+}
+
+function subscribeToConversationMessages(convId, onNewMessage) {
+  if (!convId || typeof window === "undefined" || !window.supabaseClient) {
+    return () => {};
+  }
+  const sb = window.supabaseClient;
+  const currentUser = getCurrentUser();
+  const channel = sb
+    .channel(`messages:${convId}`)
+    .on(
+      "postgres_changes",
       {
-        id: "m_" + Date.now(),
-        senderId: currentUser ? currentUser.id : "usr_current",
-        text: initialText,
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        isMe: true
+        event: "INSERT",
+        schema: "public",
+        table: "messages",
+        filter: `conversation_id=eq.${convId}`
+      },
+      payload => {
+        if (payload?.new && typeof onNewMessage === "function") {
+          onNewMessage(mapDbMessageToUi(payload.new, currentUser?.id));
+        }
       }
-    ] : []
+    )
+    .subscribe();
+
+  return () => {
+    try {
+      sb.removeChannel(channel);
+    } catch (e) {}
   };
-
-  convs.unshift(newConv);
-  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(convs));
-  return newConv;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 4. NOTIFICATIONS SYSTEM
+// 5. USER SESSION CACHE & TRANSACTIONS / REVIEWS
 // ─────────────────────────────────────────────────────────────────────────────
-function getNotifications() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS)) || [];
-  } catch (e) {
-    return [];
-  }
-}
-
-function addNotification(title, message, link = "#", icon = "ℹ️") {
-  const notifs = getNotifications();
-  const newNotif = {
-    id: "notif_" + Date.now(),
-    title,
-    message,
-    date: "Just now",
-    unread: true,
-    link,
-    icon
-  };
-  notifs.unshift(newNotif);
-  localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(notifs));
-  document.dispatchEvent(new CustomEvent("notificationsUpdated"));
-  return newNotif;
-}
-
-function markNotificationsRead() {
-  const notifs = getNotifications();
-  notifs.forEach(n => { n.unread = false; });
-  localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(notifs));
-  document.dispatchEvent(new CustomEvent("notificationsUpdated"));
-}
-
-function getUnreadNotificationCount() {
-  const notifs = getNotifications();
-  return notifs.filter(n => n.unread).length;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 5. USER AUTH & SETTINGS ACCESS
-// ─────────────────────────────────────────────────────────────────────────────
-function getUsers() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS)) || [];
-  } catch (e) {
-    return [];
-  }
-}
-
 function getSupabaseUserFromStorage() {
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -401,19 +808,15 @@ function getSupabaseUserFromStorage() {
 }
 
 function getCurrentUser() {
-  initStorage();
   const storedUser = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
   if (storedUser) {
     try {
       const parsed = JSON.parse(storedUser);
-      // Ensure it's not a legacy placeholder user
       if (parsed && parsed.id && parsed.id !== "usr_current") {
         return parsed;
       }
     } catch (e) {}
   }
-
-  // Retrieve authenticated Supabase user directly from stored session
   const sbUser = getSupabaseUserFromStorage();
   if (sbUser) {
     localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(sbUser));
@@ -431,83 +834,100 @@ function setCurrentUser(user) {
   document.dispatchEvent(new CustomEvent("userAuthChanged", { detail: { user } }));
 }
 
-function loginUser(email, password) {
-  const users = getUsers();
-  const found = users.find(u => u.email.toLowerCase() === email.toLowerCase());
+async function getTransactions() {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) return [];
 
-  // In prototype auth: if user exists or enters a valid student email, authenticate smoothly
-  const user = found || {
-    id: "usr_" + Date.now(),
-    name: email.split("@")[0].replace(".", " ").replace(/(^\w|\s\w)/g, m => m.toUpperCase()),
-    email: email,
-    university: "Stanford University",
-    college: "School of Engineering",
-    major: "Undergraduate Student",
-    avatar: "",
-    verified: true,
-    rating: "—",
-    reviewsCount: 0,
-    joinedDate: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-    listingsCount: 0
-  };
+  const { data, error } = await sb
+    .from("transactions")
+    .select("*")
+    .or(`buyer_id.eq.${authUser.id},seller_id.eq.${authUser.id}`)
+    .order("created_at", { ascending: false });
 
-  if (!found) {
-    users.push(user);
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+  if (error) {
+    throw new Error(`Failed to load transactions: ${error.message}`);
   }
-
-  setCurrentUser(user);
-  return user;
+  return data || [];
 }
 
-function registerUser(userData) {
-  const users = getUsers();
-  const existing = users.find(u => u.email.toLowerCase() === userData.email.toLowerCase());
-  if (existing) {
-    setCurrentUser(existing);
-    return existing;
+async function createTransaction({ itemId, type, amountRupees = 0 }) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) throw new Error("Please sign in to create a transaction.");
+
+  const item = await getItemById(itemId);
+  if (!item) throw new Error("Listing not found.");
+
+  const { data, error } = await sb
+    .from("transactions")
+    .insert({
+      item_id: item.id,
+      buyer_id: authUser.id,
+      seller_id: item.sellerId,
+      type: type || item.type,
+      amount_paise: Math.max(0, Math.round(Number(amountRupees) * 100)),
+      status: "pending"
+    })
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to create transaction: ${error.message}`);
   }
-
-  const newUser = {
-    id: "usr_" + Date.now(),
-    name: userData.name,
-    email: userData.email,
-    university: userData.university || "Stanford University",
-    college: userData.college || "Campus",
-    major: userData.major || "Student",
-    avatar: "",
-    verified: true,
-    rating: "—",
-    reviewsCount: 0,
-    joinedDate: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-    listingsCount: 0
-  };
-
-  users.push(newUser);
-  localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-  setCurrentUser(newUser);
-  return newUser;
+  return data;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 6. TRANSACTIONS & REVIEWS (REAL DATA READY)
-// ─────────────────────────────────────────────────────────────────────────────
-function getTransactions() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.TRANSACTIONS)) || [];
-  } catch (e) {
-    return [];
+async function completeTransaction(transactionId) {
+  const sb = await getSupabaseClient();
+  const { data, error } = await sb.rpc("complete_transaction", {
+    p_transaction_id: transactionId
+  });
+  if (error) {
+    throw new Error(`Failed to complete transaction: ${error.message}`);
   }
+  document.dispatchEvent(new CustomEvent("notificationsUpdated"));
+  return data;
 }
 
-function getReviews() {
-  initStorage();
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.REVIEWS)) || [];
-  } catch (e) {
-    return [];
+async function submitReview({ transactionId, revieweeId, rating, comment = "" }) {
+  const sb = await getSupabaseClient();
+  const authUser = await getAuthenticatedAuthUser();
+  if (!authUser) throw new Error("Please sign in to submit a review.");
+
+  const { data, error } = await sb
+    .from("reviews")
+    .insert({
+      transaction_id: transactionId,
+      reviewer_id: authUser.id,
+      reviewee_id: revieweeId,
+      rating: Number(rating),
+      comment: String(comment || "").trim()
+    })
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to submit review: ${error.message}`);
   }
+  return data;
+}
+
+async function getReviews(userId = null) {
+  const sb = await getSupabaseClient();
+  let query = sb
+    .from("reviews")
+    .select("*")
+    .order("created_at", { ascending: false });
+
+  if (userId) {
+    query = query.eq("reviewee_id", userId);
+  }
+  const { data, error } = await query;
+  if (error) {
+    throw new Error(`Failed to load reviews: ${error.message}`);
+  }
+  return data || [];
 }
 
 function logoutUser() {
@@ -523,13 +943,13 @@ function getUserInitials(name) {
   return name.slice(0, 2).toUpperCase();
 }
 
-// Global exports on window object for clean cross-script compatibility
+// Global exports on window object for cross-script compatibility
 if (typeof window !== "undefined") {
   window.STORAGE_KEYS = STORAGE_KEYS;
+  window.escapeHtml = escapeHtml;
   window.formatINR = formatINR;
   window.getCategoryPlaceholderSvg = getCategoryPlaceholderSvg;
   window.getUserInitials = getUserInitials;
-  window.initStorage = initStorage;
   window.getItems = getItems;
   window.getItemById = getItemById;
   window.saveItem = saveItem;
@@ -537,24 +957,27 @@ if (typeof window !== "undefined") {
   window.deleteItem = deleteItem;
   window.updateItemStatus = updateItemStatus;
   window.getWishlist = getWishlist;
+  window.isWishlisted = isWishlisted;
   window.isItemInWishlist = isItemInWishlist;
   window.toggleWishlist = toggleWishlist;
+  window.clearWishlist = clearWishlist;
   window.getConversations = getConversations;
   window.getConversationById = getConversationById;
+  window.getMessages = getMessages;
   window.sendChatMessage = sendChatMessage;
+  window.sendMessage = sendChatMessage;
   window.createOrGetConversation = createOrGetConversation;
-  window.getMessages = getConversations; // Alias
-  window.sendMessage = sendChatMessage; // Alias
+  window.markConversationMessagesRead = markConversationMessagesRead;
+  window.subscribeToConversationMessages = subscribeToConversationMessages;
   window.getNotifications = getNotifications;
-  window.addNotification = addNotification;
   window.markNotificationsRead = markNotificationsRead;
   window.getUnreadNotificationCount = getUnreadNotificationCount;
   window.getCurrentUser = getCurrentUser;
   window.setCurrentUser = setCurrentUser;
-  window.getUsers = getUsers;
-  window.loginUser = loginUser;
-  window.registerUser = registerUser;
   window.logoutUser = logoutUser;
   window.getTransactions = getTransactions;
+  window.createTransaction = createTransaction;
+  window.completeTransaction = completeTransaction;
   window.getReviews = getReviews;
+  window.submitReview = submitReview;
 }

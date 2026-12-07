@@ -113,9 +113,10 @@
             errorMsg.textContent = "";
             errorMsg.style.display = "none";
           }
-          // Always redirect to the deployed Vercel URL so Google OAuth
-          // works from any browser / environment (localhost, Vercel, etc.)
-          const SITE_URL = "https://campusshare-frontend-swart.vercel.app";
+          const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+          const SITE_URL = isLocal
+            ? window.location.origin
+            : "https://campusshare-frontend-swart.vercel.app";
 
           const { data, error } = await supabase.auth.signInWithOAuth({
             provider: "google",

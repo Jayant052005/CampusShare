@@ -54,9 +54,20 @@ function initWishlistPage() {
 
   // Clear All Wishlist
   if (clearBtn) {
-    clearBtn.addEventListener("click", function() {
-      const currentList = getWishlist();
+    clearBtn.addEventListener("click", async function() {
+      const currentList = await getWishlist();
       if (currentList.length === 0) return;
+
+      const doClear = async () => {
+        try {
+          await clearWishlist();
+          await updateHeaderWishlistCount();
+          await renderWishlist();
+          showToast("Wishlist cleared", "info");
+        } catch (err) {
+          showToast(err.message || "Failed to clear wishlist", "error");
+        }
+      };
 
       if (typeof showConfirmModal === "function") {
         showConfirmModal({
@@ -64,26 +75,39 @@ function initWishlistPage() {
           message: "Are you sure you want to remove all saved items from your wishlist?",
           confirmText: "Clear All",
           confirmClass: "btn-danger",
-          onConfirm: () => {
-            localStorage.setItem(STORAGE_KEYS.WISHLIST, JSON.stringify([]));
-            updateHeaderWishlistCount();
-            renderWishlist();
-            showToast("Wishlist cleared", "info");
-          }
+          onConfirm: doClear
         });
       } else {
-        localStorage.setItem(STORAGE_KEYS.WISHLIST, JSON.stringify([]));
-        updateHeaderWishlistCount();
-        renderWishlist();
-        showToast("Wishlist cleared", "info");
+        await doClear();
       }
     });
   }
 
   // Main Render Function
-  window.renderWishlist = function() {
-    const wishlistIds = getWishlist();
-    const allItems = getItems();
+  window.renderWishlist = async function() {
+    container.innerHTML = `
+      <div class="mp-empty-state" style="padding: 72px 24px;">
+        <div style="font-size: 3rem; margin-bottom: 12px;">⏳</div>
+        <h2 class="mp-empty-title">Loading Wishlist...</h2>
+      </div>
+    `;
+
+    let wishlistIds = [];
+    let allItems = [];
+    try {
+      [wishlistIds, allItems] = await Promise.all([getWishlist(), getItems()]);
+    } catch (err) {
+      const esc = typeof escapeHtml === "function" ? escapeHtml : (v => String(v || ""));
+      container.innerHTML = `
+        <div class="mp-empty-state" style="padding: 72px 24px;">
+          <div style="font-size: 3rem; margin-bottom: 12px;">⚠️</div>
+          <h2 class="mp-empty-title">Could Not Load Wishlist</h2>
+          <p class="mp-empty-desc">${esc(err.message)}</p>
+        </div>
+      `;
+      return;
+    }
+
     const wishlistedItems = allItems.filter(item => wishlistIds.includes(String(item.id)));
 
     if (countBadge) {
@@ -187,11 +211,15 @@ function initWishlistPage() {
       card.style.transition = "all 0.25s ease";
     }
 
-    setTimeout(() => {
-      toggleWishlist(itemId);
-      updateHeaderWishlistCount();
-      renderWishlist();
-      showToast("Removed from wishlist", "info");
+    setTimeout(async () => {
+      try {
+        await toggleWishlist(itemId);
+        await updateHeaderWishlistCount();
+        await renderWishlist();
+        showToast("Removed from wishlist", "info");
+      } catch (err) {
+        showToast(err.message || "Failed to update wishlist", "error");
+      }
     }, 200);
   };
 
